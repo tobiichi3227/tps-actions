@@ -1,0 +1,56 @@
+name: "Upload problems to TOJ"
+description: "Convert TPS problems with tps2toj, then add or update them on TOJ, keeping a label -> pro_id mapping file"
+inputs:
+  action:
+    description: "add or update"
+    required: true
+  problems:
+    description: "Problem labels separated by space"
+    required: true
+  tps2toj-repo:
+    description: "Git url of tps2toj, cloned to convert the problems"
+    default: https://github.com/TFcis/tps2toj
+  mapping-file:
+    description: "JSON file mapping problem label to TOJ pro_id"
+    default: .toj.json
+  status:
+    description: "online | contest | hidden. Empty = hidden for add, unchanged for update"
+    default: ''
+  toj-url:
+    description: "TOJ base url, e.g. https://example.com/oj"
+    required: true
+  toj-mail:
+    description: "TOJ kernel account mail"
+    required: true
+  toj-password:
+    description: "TOJ kernel account password"
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: Install dependencies
+      shell: bash
+      run: |
+        python3 -m venv "$RUNNER_TEMP/toj-venv"
+        "$RUNNER_TEMP/toj-venv/bin/pip" install --quiet requests websocket-client
+
+    - name: Clone tps2toj
+      shell: bash
+      env:
+        TPS2TOJ_REPO: ${{ inputs.tps2toj-repo }}
+      run: |
+        git clone --depth=1 "$TPS2TOJ_REPO" "$RUNNER_TEMP/tps2toj"
+
+    - name: Convert and upload
+      shell: bash
+      env:
+        ACTION: ${{ inputs.action }}
+        PROBLEMS: ${{ inputs.problems }}
+        TPS2TOJ_DIR: ${{ runner.temp }}/tps2toj
+        MAPPING_FILE: ${{ inputs.mapping-file }}
+        STATUS: ${{ inputs.status }}
+        TOJ_URL: ${{ inputs.toj-url }}
+        TOJ_MAIL: ${{ inputs.toj-mail }}
+        TOJ_PASSWORD: ${{ inputs.toj-password }}
+      run: |
+        "$RUNNER_TEMP/toj-venv/bin/python" "${{ github.action_path }}/upload.py"

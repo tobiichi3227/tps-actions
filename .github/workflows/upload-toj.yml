@@ -1,0 +1,99 @@
+name: Upload TPS problem to TOJ
+
+# Convert TPS problems with tps2toj (cloned on the fly) and add / update them on TOJ.
+#
+# Label -> TOJ pro_id is kept in `.toj.json` at the repository root; `add` commits it back.
+#
+# The caller must grant `contents: write` (mapping commit) and pass the secrets
+# (e.g. `secrets: inherit`).
+
+on:
+  workflow_call:
+    inputs:
+      action:
+        description: 'add (create new problems) or update (overwrite existing ones)'
+        required: true
+        type: string
+      problems:
+        description: 'Problem labels to upload'
+        default: ''
+        type: string
+      status:
+        description: 'online | contest | hidden. Empty = hidden for add, unchanged for update'
+        default: ''
+        type: string
+      runs-on:
+        default: 'ubuntu-latest'
+        required: false
+        type: string
+      timeout-minutes:
+        default: 15
+        required: false
+        type: number
+    secrets:
+      TOJ_URL:
+        description: 'TOJ base url, e.g. https://example.com/oj'
+        required: true
+      TOJ_MAIL:
+        required: true
+      TOJ_PASSWORD:
+        required: true
+
+jobs:
+  upload:
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: write
+    # the mapping file is read-modify-write, never run two uploads at once
+    concurrency:
+      group: upload-toj-${{ github.repository }}
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate inputs
+        env:
+          ACTION: ${{ inputs.action }}
+          STATUS: ${{ inputs.status }}
+        run: |
+          case "$ACTION" in
+            add|update) ;;
+            *) echo "::error::action must be add or update, got '$ACTION'"; exit 1 ;;
+          esac
+          case "$STATUS" in
+            ''|default|online|contest|hidden) ;;
+            *) echo "::error::status must be online, contest or hidden, got '$STATUS'"; exit 1 ;;
+          esac
+
+      - name: Filter problems
+        id: run-problems
+        uses: TNFSH-Programming-Contest/tps-actions/.github/actions/run-problems@main
+        with:
+          requests: ${{ inputs.problems }}
+
+      - name: Convert and upload to TOJ
+        uses: tobiichi3227/tps-actions/.github/actions/upload-toj@dev
+        with:
+          action: ${{ inputs.action }}
+          problems: ${{ steps.run-problems.outputs.problems }}
+          status: ${{ inputs.status }}
+          toj-url: ${{ secrets.TOJ_URL }}
+          toj-mail: ${{ secrets.TOJ_MAIL }}
+          toj-password: ${{ secrets.TOJ_PASSWORD }}
+
+      - name: Commit mapping
+        if: always() && inputs.action == 'add'
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ -z "$(git status --porcelain .toj.json)" ]; then
+            echo "No mapping change"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .toj.json
+          git commit -m "chore: update .toj.json"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
