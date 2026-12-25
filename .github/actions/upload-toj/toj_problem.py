@@ -101,15 +101,51 @@ class TojClient:
         self.timeout = timeout
         self.session = requests.Session()
         self.session.verify = verify
-        self.cookie: str | None = None
+        # Cookies are tracked by hand: the session cookie is scoped to BASE_URL, which the
+        # requests cookie jar does not always send back (and the websocket needs it too).
+        self.cookies: dict[str, str] = {}
 
     # ---- low level -------------------------------------------------------
+    def _cookie_header(self) -> str:
+        return "; ".join(f"{name}={value}" for name, value in self.cookies.items())
+
+    def _store_cookies(self, resp: requests.Response) -> None:
+        for raw in resp.raw.headers.getlist("Set-Cookie"):
+            jar = http.cookies.SimpleCookie()
+            jar.load(raw)
+            for name, morsel in jar.items():
+                if morsel.value:
+                    self.cookies[name] = morsel.value
+                else:  # cleared by the server
+                    self.cookies.pop(name, None)
+
+    def _request(self, method: str, path: str, **kwargs) -> requests.Response:
+        """Send a request to /be<path> with our cookies and, for unsafe methods, the XSRF token."""
+        headers = {}
+        if method not in ("GET", "HEAD", "OPTIONS"):
+            if "_xsrf" not in self.cookies:
+                # Any GET page makes the server issue the _xsrf cookie (double submit token)
+                self._request("GET", "/sign")
+            if "_xsrf" in self.cookies:  # absent on servers without XSRF protection
+                headers["X-XSRFToken"] = self.cookies["_xsrf"]
+        if self.cookies:
+            headers["Cookie"] = self._cookie_header()
+
+        resp = self.session.request(
+            method, f"{self.base}/be{path}", headers=headers, timeout=self.timeout, **kwargs
+        )
+        self.session.cookies.clear()  # we send the Cookie header ourselves
+        self._store_cookies(resp)
+        return resp
+
     @staticmethod
     def _parse(resp: requests.Response):
         try:
             body = json.loads(resp.text)
             status, data = body["status"], body["data"]
         except (ValueError, KeyError, TypeError):
+            if resp.status_code == 403:
+                raise TojError("HTTP 403: XSRF check failed or access denied") from None
             raise TojError(
                 f"Unexpected response (HTTP {resp.status_code}); "
                 "wrong URL, not signed in, or not a kernel account?"
@@ -119,29 +155,13 @@ class TojClient:
         return data
 
     def _post(self, path: str, data: dict):
-        resp = self.session.post(f"{self.base}/be{path}", data=data, timeout=self.timeout)
-        return self._parse(resp)
+        return self._parse(self._request("POST", path, data=data))
 
     # ---- auth ------------------------------------------------------------
     def sign_in(self, mail: str, password: str) -> None:
-        resp = self.session.post(
-            f"{self.base}/be/sign",
-            data={"reqtype": "signin", "mail": mail, "pw": password},
-            timeout=self.timeout,
-        )
-        self._parse(resp)
-
-        # The session cookie is scoped to BASE_URL; take it from the raw header and
-        # always send it ourselves (also needed for the websocket upload).
-        for raw in resp.raw.headers.getlist("Set-Cookie"):
-            jar = http.cookies.SimpleCookie()
-            jar.load(raw)
-            if "id" in jar:
-                self.cookie = jar["id"].value
-        if not self.cookie:
+        self._post("/sign", {"reqtype": "signin", "mail": mail, "pw": password})
+        if "id" not in self.cookies:
             raise TojError("Sign in succeeded but no session cookie was returned")
-        self.session.cookies.clear()
-        self.session.headers["Cookie"] = f"id={self.cookie}"
 
     # ---- package upload (manage/pack + /be/pack websocket) ---------------
     def upload_package(self, path: str) -> str:
@@ -159,7 +179,7 @@ class TojClient:
         ws_url = ("wss" if self.base.startswith("https") else "ws") + self.base[self.base.index(":") :] + "/be/pack"
         sslopt = {} if self.verify else {"cert_reqs": 0}  # ssl.CERT_NONE
         try:
-            ws = websocket.create_connection(ws_url, cookie=f"id={self.cookie}", timeout=self.timeout, sslopt=sslopt)
+            ws = websocket.create_connection(ws_url, cookie=self._cookie_header(), timeout=self.timeout, sslopt=sslopt)
         except websocket.WebSocketException as exc:
             raise TojError(f"Cannot open package websocket: {exc}") from exc
 
@@ -208,9 +228,7 @@ class TojClient:
         self._post("/manage/pro/update", {"reqtype": "uploadpackage", "pro_id": pro_id, "pack_token": token})
 
     def get_general(self, pro_id: int) -> dict:
-        resp = self.session.get(
-            f"{self.base}/be/manage/pro/update", params={"pro_id": pro_id}, timeout=self.timeout
-        )
+        resp = self._request("GET", "/manage/pro/update", params={"pro_id": pro_id})
         if resp.text.lstrip().startswith("{"):
             self._parse(resp)  # raises with the server error
         parser = _GeneralFormParser()
