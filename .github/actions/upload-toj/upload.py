@@ -46,14 +46,15 @@ def convert(label: str, tps2toj_dir: str, out_dir: str) -> str:
     return packages[0]
 
 
-def problem_name(label: str) -> str:
+def problem_name(label: str):
+    """Title of problem p<label> from its problem.json (None when it has neither title nor name)."""
     try:
         with open(f"p{label}/problem.json", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         data = {}
-    name = (data.get("title") or data.get("name") or f"p{label}").strip()
-    return name[:NAME_MAX]
+    name = (data.get("title") or data.get("name") or "").strip()
+    return name[:NAME_MAX] or None
 
 
 def load_mapping(path: str) -> dict:
@@ -131,7 +132,7 @@ def main() -> int:
 
                 if action == "add":
                     # Created hidden; the requested status is applied after the package went through.
-                    pro_id = client.add_problem(problem_name(label), STATUS_HIDDEN, PROBLEM_TYPES["batch"])
+                    pro_id = client.add_problem(problem_name(label) or f"p{label}", STATUS_HIDDEN, PROBLEM_TYPES["batch"])
                     # Record the mapping right away: if the package fails the problem still
                     # exists and can be fixed with `update`.
                     mapping[label] = pro_id
@@ -139,8 +140,11 @@ def main() -> int:
                     print(f"Created TOJ problem #{pro_id}", flush=True)
 
                 client.apply_package(pro_id, package)
-            if status is not None:
-                client.update_general(pro_id, status=status)
+            # update keeps the TOJ name in sync with the TPS title (TPS repo is the source of truth);
+            # add already created the problem with that name.
+            name = problem_name(label) if action == "update" else None
+            if name is not None or status is not None:
+                client.update_general(pro_id, name=name, status=status)
             rows.append((label, pro_id, "OK"))
         except (TojError, OSError, requests.RequestException) as exc:
             error(f"{label}: {exc}")
