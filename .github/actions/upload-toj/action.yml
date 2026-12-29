@@ -2,7 +2,7 @@ name: "Upload problems to TOJ"
 description: "Convert TPS problems with tps2toj, then add or update them on TOJ, keeping a label -> pro_id mapping file"
 inputs:
   action:
-    description: "add or update"
+    description: "add, update, or update-pdf (only replace the statement PDF)"
     required: true
   problems:
     description: "Problem labels separated by space"
@@ -35,6 +35,7 @@ runs:
         "$RUNNER_TEMP/toj-venv/bin/pip" install --quiet requests websocket-client
 
     - name: Clone tps2toj
+      if: inputs.action != 'update-pdf'
       shell: bash
       env:
         TPS2TOJ_REPO: ${{ inputs.tps2toj-repo }}

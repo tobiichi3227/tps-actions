@@ -2,6 +2,7 @@ name: Upload TPS problem to TOJ
 
 # Convert TPS problems with tps2toj (cloned on the fly) and add / update them on TOJ.
 #
+# `update-pdf` only replaces the statement PDF (pX/statement/index.pdf), nothing is converted.
 # Label -> TOJ pro_id is kept in `.toj.json` at the repository root; `add` commits it back.
 #
 # The caller must grant `contents: write` (mapping commit) and pass the secrets
@@ -11,7 +12,7 @@ on:
   workflow_call:
     inputs:
       action:
-        description: 'add (create new problems) or update (overwrite existing ones)'
+        description: 'add (create new problems), update (overwrite existing ones) or update-pdf (only replace the statement PDF)'
         required: true
         type: string
       problems:
@@ -59,8 +60,8 @@ jobs:
           STATUS: ${{ inputs.status }}
         run: |
           case "$ACTION" in
-            add|update) ;;
-            *) echo "::error::action must be add or update, got '$ACTION'"; exit 1 ;;
+            add|update|update-pdf) ;;
+            *) echo "::error::action must be add, update or update-pdf, got '$ACTION'"; exit 1 ;;
           esac
           case "$STATUS" in
             ''|default|online|contest|hidden) ;;

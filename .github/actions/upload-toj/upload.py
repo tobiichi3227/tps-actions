@@ -1,5 +1,8 @@
 """Convert TPS problems with tps2toj and add / update them on TOJ, keeping the label -> pro_id mapping.
 
+ACTION is add, update, or update-pdf (only replace the statement PDF p<label>/statement/index.pdf;
+no conversion, tps2toj is not needed).
+
 Configured by environment variables (see action.yml):
     ACTION, PROBLEMS, TPS2TOJ_DIR, MAPPING_FILE, STATUS, TOJ_URL, TOJ_MAIL, TOJ_PASSWORD
 
@@ -85,8 +88,8 @@ def write_summary(rows: list) -> None:
 
 def main() -> int:
     action = os.environ.get("ACTION", "")
-    if action not in ("add", "update"):
-        error(f"action must be 'add' or 'update', got {action!r}")
+    if action not in ("add", "update", "update-pdf"):
+        error(f"action must be 'add', 'update' or 'update-pdf', got {action!r}")
         return 1
 
     labels = os.environ.get("PROBLEMS", "").split()
@@ -102,6 +105,10 @@ def main() -> int:
     else:
         error(f"Invalid status {status_name!r}, expected online, contest or hidden")
         return 1
+
+    if action == "update-pdf" and status is not None:
+        print("::warning::status is ignored by update-pdf", flush=True)
+        status = None
 
     tps2toj_dir = os.environ.get("TPS2TOJ_DIR", "tps2toj")
     mapping_file = os.environ.get("MAPPING_FILE", ".toj.json")
@@ -123,8 +130,16 @@ def main() -> int:
             # Check the mapping before the (slow) conversion
             if action == "add" and pro_id is not None:
                 raise TojError(f"{label} is already mapped to TOJ problem #{pro_id} in {mapping_file}, use update")
-            if action == "update" and pro_id is None:
+            if action != "add" and pro_id is None:
                 raise TojError(f"{label} has no TOJ pro_id in {mapping_file}, run add first")
+
+            if action == "update-pdf":
+                pdf = f"p{label}/statement/index.pdf"
+                if not os.path.isfile(pdf):
+                    raise TojError(f"{pdf} not found (build the PDF first)")
+                client.apply_pdf(pro_id, pdf)
+                rows.append((label, pro_id, "OK"))
+                continue
 
             # Convert before creating anything on TOJ so a conversion failure leaves no orphan problem.
             with tempfile.TemporaryDirectory() as out_dir:

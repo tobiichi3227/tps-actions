@@ -28,6 +28,9 @@ Examples:
     # overwrite testdata / config with a new package
     toj_problem.py update --pro-id 12 --package ./pro/aplusb.tar.xz
 
+    # replace only the statement PDF (http/cont.pdf)
+    toj_problem.py update --pro-id 12 --pdf ./pro/aplusb/statement/index.pdf
+
 Exit status is non-zero on failure. On success the problem id is printed and,
 when running inside GitHub Actions, written to $GITHUB_OUTPUT as ``pro_id``.
 """
@@ -227,6 +230,35 @@ class TojClient:
         info("Decompressing and applying package ...")
         self._post("/manage/pro/update", {"reqtype": "uploadpackage", "pro_id": pro_id, "pack_token": token})
 
+    def replace_file(self, pro_id: int, basepath: str, filename: str, path: str) -> None:
+        """Replace (or create when missing) one problem file through the file manager."""
+        for reqtype in ("updatesinglefile", "addsinglefile"):
+            token = self.upload_package(path)  # the server consumes the token, upload again for the retry
+            try:
+                self._post(
+                    "/manage/pro/filemanager",
+                    {
+                        "reqtype": reqtype,
+                        "pro_id": pro_id,
+                        "path": basepath,
+                        "filename": filename,
+                        "pack_token": token,
+                    },
+                )
+                return
+            except TojError as exc:
+                if reqtype == "updatesinglefile" and "File not found" in str(exc):
+                    continue  # no statement yet, create it
+                raise
+
+    def apply_pdf(self, pro_id: int, path: str) -> None:
+        """Replace the statement PDF (http/cont.pdf) of a problem."""
+        with open(path, "rb") as f:
+            if f.read(5) != b"%PDF-":
+                raise TojError(f"{path} is not a PDF file")
+        info(f"Uploading statement {path} ...")
+        self.replace_file(pro_id, "http", "cont.pdf", path)
+
     def get_general(self, pro_id: int) -> dict:
         resp = self._request("GET", "/manage/pro/update", params={"pro_id": pro_id})
         if resp.text.lstrip().startswith("{"):
@@ -318,6 +350,7 @@ def build_parser() -> argparse.ArgumentParser:
     upd.add_argument("--tags", help="comma separated tags (empty string clears them)")
     upd.add_argument("--allow-submit", action=argparse.BooleanOptionalAction, default=None)
     upd.add_argument("--package", help="OVERWRITES testdata/config: .tar.xz package or problem directory")
+    upd.add_argument("--pdf", help="replace only the statement PDF (http/cont.pdf)")
     return p
 
 
@@ -328,11 +361,13 @@ def run(args, parser) -> int:
     if args.cmd == "add" and args.package and args.type:
         parser.error("--type only applies when no --package is given (the package decides the type)")
     if args.cmd == "update" and all(
-        v is None for v in (args.name, args.status, args.tags, args.allow_submit, args.package)
+        v is None for v in (args.name, args.status, args.tags, args.allow_submit, args.package, args.pdf)
     ):
         parser.error("nothing to update")
     if args.package and not os.path.exists(args.package):
         raise TojError(f"{args.package} does not exist")
+    if args.cmd == "update" and args.pdf and not os.path.isfile(args.pdf):
+        raise TojError(f"{args.pdf} does not exist")
 
     package, tmp_package = args.package, None
     if package and os.path.isdir(package):
@@ -363,6 +398,8 @@ def run(args, parser) -> int:
             write_output("pro_id", pro_id)
             if package:
                 client.apply_package(pro_id, package)
+            if args.pdf:  # after the package, which may ship its own cont.pdf
+                client.apply_pdf(pro_id, args.pdf)
             if any(v is not None for v in (args.name, args.status, args.tags, args.allow_submit)):
                 client.update_general(
                     pro_id, name=args.name, tags=args.tags, status=args.status, allow_submit=args.allow_submit
